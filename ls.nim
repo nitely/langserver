@@ -193,7 +193,7 @@ type
     sourceDir*: Path
     nimDir*: Option[string]
     projectFile*: Path
-    entryPoints*: seq[Path]
+    entryPoints*: seq[Path] #the project file, if any, goes first
     dumpFailed*: bool
     nimbleFileTime: Time #when the dump started
 
@@ -508,8 +508,8 @@ proc loadNimblePackage(
   let projectFile = package.sourceDir / Path(name & ".nim")
   if name.len > 0 and fileExists(projectFile):
     package.projectFile = projectFile
-    if projectFile notin package.entryPoints:
-      package.entryPoints.add projectFile
+    package.entryPoints.keepItIf(it != projectFile)
+    package.entryPoints.insert(projectFile, 0)
   ls.nimblePackages[nimbleFile] = package
 
 proc isNimbleDumpOutdated(
@@ -601,6 +601,15 @@ proc getProjectFileAutoGuess*(
     path = dir
     inc up
 
+proc multiProjectFile(
+    conf: NlsConfig, package: NimblePackage, file: Path
+): Path {.raises: [OSError].} =
+  if package.entryPoints.len > 0 and file.splitFile.ext == ".nim" and
+      supportsMultiProject(getNimsuggestPath(conf, package)):
+    package.entryPoints[0]
+  else:
+    Path("")
+
 proc getProjectFile*(
     ls: LanguageServer, file: Path
 ): Future[Path] {.async: (raises: [CancelledError, OSError, RegexError]).} =
@@ -631,7 +640,11 @@ proc getProjectFile*(
         file = file, matchedRegex = mapping.fileRegex
 
   let package = await ls.nimblePackage(file)
-  if package.projectFile.len > 0:
+  let multiProject = multiProjectFile(conf, package, file)
+  if multiProject.len > 0:
+    debug "Found nimble entry points", projectFile = multiProject
+    result = multiProject
+  elif package.projectFile.len > 0:
     debug "Found nimble project", projectFile = package.projectFile
     result = package.projectFile
   else:
@@ -1188,6 +1201,9 @@ proc createOrRestartNimsuggestImpl(
         nimsuggestPath = await ls.getNimsuggestPath(configuration, projectFile)
         version = await getNimVersion(nimsuggestPath.parentDir)
         errorCallback = partial(onErrorCallback, ls)
+        package = await ls.nimblePackage(projectFile)
+        otherProjects =
+          if projectFile in package.entryPoints: package.entryPoints else: @[]
 
       debug "Creating new nimsuggest project",
         projectFile = projectFile, nimVersion = version, nimsuggestPath = nimsuggestPath
@@ -1202,6 +1218,7 @@ proc createOrRestartNimsuggestImpl(
         configuration.exceptionHintsEnabled,
         configuration.nimsuggestMaxMemory,
         configuration.nimsuggestTimeout.get(NIMSUGGEST_STARTUP_TIMEOUT),
+        otherProjects,
       )
     except CancelledError as exc:
       debug "Create/restart nimsuggest cancelled", projectFile = projectFile

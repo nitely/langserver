@@ -349,6 +349,11 @@ proc failedProject*(root: Path, errorMessage: string): Project =
   result.failed = true
   result.errorMessage = errorMessage
 
+proc supportsMultiProject*(nimsuggestPath: string): bool =
+  ## Whether nimsuggest takes several project files, eg: a nimble package's
+  ## entry points. Only nimsuggest2 does.
+  nimsuggestPath.splitFile.name.startsWith("nimsuggest2")
+
 proc createNimsuggest*(
     root: Path,
     nimsuggestPath: string,
@@ -359,6 +364,7 @@ proc createNimsuggest*(
     enableExceptionInlayHints: bool = false,
     maxMemory: Option[int] = none int,
     startupTimeout = NIMSUGGEST_STARTUP_TIMEOUT,
+    otherProjects: seq[Path] = @[],
 ): Future[Project] {.async: (raises: [CancelledError]).} =
   ## A nimsuggest that does not start is returned failed
   result = newProject(root, nimsuggestPath, version)
@@ -390,7 +396,12 @@ proc createNimsuggest*(
     ns.protocolVersion = await detectNimsuggestVersion(root, nimsuggestPath, workingDir)
     if ns.protocolVersion > HighestSupportedNimSuggestProtocolVersion:
       ns.protocolVersion = HighestSupportedNimSuggestProtocolVersion
-    var args = @[root.string, "--v" & $ns.protocolVersion, "--autobind"] & extraArgs
+    var args = @[root.string]
+    if supportsMultiProject(nimsuggestPath):
+      for other in otherProjects:
+        if other != root:
+          args.add other.string
+    args.add @["--v" & $ns.protocolVersion, "--autobind"] & extraArgs
     if ns.protocolVersion >= 4:
       args.add("--clientProcessId:" & $getCurrentProcessId())
     if enableLog:
